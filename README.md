@@ -22,6 +22,8 @@ python3 -m pip install -r requirements.txt
 
 Каталог лежить у `Content/catalog.json`, фото — у `Content/media`.
 
+Після запуску бот ставить меню команд `/start`, `/menu`, `/help` замість мініапа і показує канал [@Buy_Official_Ukraine](https://t.me/Buy_Official_Ukraine).
+
 ## Адмінка
 
 Кнопка **Адмін панель** відкриває зведення по боту: користувачі, нові звернення і розмір каталогу.

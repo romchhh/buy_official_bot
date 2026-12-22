@@ -6,7 +6,7 @@ from aiogram.types import (
     WebAppInfo,
 )
 from database_functions.admin_db import get_all_administrators
-from Content.texts import TRADEIN_ESTIMATE_URL, WARRANTY_URL, B2B_URL
+from Content.texts import TRADEIN_ESTIMATE_URL, WARRANTY_URL, B2B_URL, CHANNEL_URL, CHANNEL_USERNAME
 from utils.inline_catalog import inline_query_for
 from utils.premium_emojis import back_button, back_reply_button, next_button, prev_button
 from utils.runtime import is_inline_enabled
@@ -35,6 +35,8 @@ SERVICE_TEXTS = {"🛠️ Сервісні центри", "🛠 Сервіс"}
 FAQ_TEXTS = {"❓ Часті питання", "❓ Питання"}
 FEEDBACK_TEXTS = {"🗯️ Зворотний зв'язок", "💬 Зв'язок"}
 B2B_TEXTS = {"🤝 B2B", "🤝 Для бізнесу"}
+CHANNEL_TEXTS = {"📢 Канал", "📣 Канал"}
+CHANNEL_BUTTON = "📢 Канал"
 ALL_PLACES_TEXTS = {"👉 Всі пункти обміну", "🗺 Усі пункти", "🌍 Відобразити всі"}
 NEAREST_TEXTS = {"📍 Знайти найближчий", "📍 Знайти найближчі", "📍 Найближчий"}
 WARRANTY_TEXTS = {"📄 Гарантійні зобов'язання", "📄 Гарантія"}
@@ -49,6 +51,7 @@ def get_start_keyboard(user_id: int):
         [KeyboardButton(text="🛒 Де купити"), KeyboardButton(text="🔁 Трейд-ін")],
         [KeyboardButton(text="🛠 Сервіс"), KeyboardButton(text="❓ Питання")],
         [KeyboardButton(text="💬 Зв'язок"), KeyboardButton(text="🤝 Для бізнесу")],
+        [KeyboardButton(text=CHANNEL_BUTTON)],
     ]
     if user_id in get_all_administrators():
         keyboard.append([KeyboardButton(text="👨‍💻 Адмін панель")])
@@ -177,6 +180,14 @@ def home_keyboard():
             InlineKeyboardButton(text="💬 Зв'язок", callback_data="home:feedback"),
             InlineKeyboardButton(text="🤝 Для бізнесу", callback_data="home:b2b"),
         ],
+        [InlineKeyboardButton(text=f"📢 Канал @{CHANNEL_USERNAME}", url=CHANNEL_URL)],
+    ])
+
+
+def channel_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"📢 Відкрити @{CHANNEL_USERNAME}", url=CHANNEL_URL)],
+        [InlineKeyboardButton(text=MENU_TEXT, callback_data="menu")],
     ])
 
 

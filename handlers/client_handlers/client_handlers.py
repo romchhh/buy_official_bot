@@ -39,6 +39,7 @@ from keyboards.client_keyboards import (
     FAQ_TEXTS,
     FEEDBACK_TEXTS,
     B2B_TEXTS,
+    CHANNEL_TEXTS,
     ALL_PLACES_TEXTS,
     WARRANTY_TEXTS,
     CONSULT_TEXTS,
@@ -63,6 +64,7 @@ from keyboards.client_keyboards import (
     warranty_keyboard,
     b2b_keyboard,
     simple_menu_keyboard,
+    channel_keyboard,
 )
 from Content.texts import (
     get_welcome_message,
@@ -97,6 +99,8 @@ from Content.texts import (
     get_nearby_tradein,
     get_no_results,
     get_location_needed,
+    get_channel_message,
+    get_help_message,
 )
 from states.client_states import ClientFlow
 from utils.catalog import (
@@ -133,7 +137,7 @@ BACK_TEXTS = {"⬅️ Назад", "↩️ Назад", BACK_TEXT}
 SKIP_TEXTS = {"⏩ Пропустити", SKIP_TEXT}
 MAIN_TEXTS = (
     OFFERS_TEXTS | LIFE_TEXTS | NEWS_TEXTS | PRODUCTS_TEXTS | BUY_TEXTS | TRADEIN_TEXTS
-    | SERVICE_TEXTS | FAQ_TEXTS | FEEDBACK_TEXTS | B2B_TEXTS
+    | SERVICE_TEXTS | FAQ_TEXTS | FEEDBACK_TEXTS | B2B_TEXTS | CHANNEL_TEXTS
     | {
         "👨‍💻 Адмін панель", "Контент", "Звернення", "Розсилка", "Статистика",
         "Адміністратори", "Посилання", "Головне меню", MENU_TEXT,
@@ -504,6 +508,30 @@ async def menu_handler(message: types.Message, state: FSMContext):
     await state.clear()
     update_user_activity(message.from_user.id)
     await send_main_menu(message, message.from_user.id)
+
+
+@router.message(Command("help"))
+async def help_handler(message: types.Message, state: FSMContext):
+    await state.clear()
+    update_user_activity(message.from_user.id)
+    await message.answer(
+        get_help_message(),
+        reply_markup=get_start_keyboard(message.from_user.id),
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+    )
+
+
+@router.message(F.text.in_(CHANNEL_TEXTS))
+async def channel_handler(message: types.Message, state: FSMContext):
+    await state.clear()
+    update_user_activity(message.from_user.id)
+    await message.answer(
+        get_channel_message(),
+        reply_markup=channel_keyboard(),
+        parse_mode="HTML",
+        disable_web_page_preview=True,
+    )
 
 
 @router.callback_query(F.data == "menu")
@@ -1059,6 +1087,8 @@ async def on_startup(router):
     logger = logging.getLogger("buyofficial")
     me = await bot.get_me()
     create_dbs()
+    from utils.bot_menu import configure_bot_menu
+    await configure_bot_menu()
     from utils.runtime import set_inline_enabled
     set_inline_enabled(bool(me.supports_inline_queries))
     if me.supports_inline_queries:

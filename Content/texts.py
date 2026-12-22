@@ -3,10 +3,19 @@ from html import escape
 from utils.premium_emojis import arrow_hint
 
 
+CHANNEL_USERNAME = "Buy_Official_Ukraine"
+CHANNEL_URL = "https://t.me/Buy_Official_Ukraine"
+
+
+def channel_link() -> str:
+    return f'<a href="{CHANNEL_URL}">@{CHANNEL_USERNAME}</a>'
+
+
 def get_welcome_message() -> str:
     return (
         "Вітаємо в чат-боті <b>Купуй Офіційне</b>.\n"
-        "Тут зібрані акції, новинки Apple, магазини та сервіс в Україні."
+        "Тут зібрані акції, новинки Apple, магазини та сервіс в Україні.\n\n"
+        f"Канал із фішками та лайфхаками: {channel_link()}"
     )
 
 
@@ -22,7 +31,27 @@ def get_greeting_message() -> str:
     return (
         "<b>Купуй Офіційне</b>\n"
         "Оберіть розділ у меню внизу або кнопкою швидкого вибору.\n"
+        f"Канал: {channel_link()}\n"
         "#КупуйОфіційне"
+    )
+
+
+def get_channel_message() -> str:
+    return (
+        "<b>Канал Купуй Офіційне</b>\n"
+        "Фішки, лайфхаки та новини про гаджети.\n"
+        f"{channel_link()}"
+    )
+
+
+def get_help_message() -> str:
+    return (
+        "<b>Як користуватися ботом</b>\n"
+        "/start — запустити бота\n"
+        "/menu — відкрити меню\n"
+        "/help — ця підказка\n\n"
+        "Розділи також відкриваються кнопками внизу і меню команд біля поля вводу.\n"
+        f"Канал: {channel_link()}"
     )
 
 
