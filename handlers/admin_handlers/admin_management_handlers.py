@@ -1,6 +1,7 @@
 import html as html_module
 
 from aiogram import Router, types, F
+from aiogram.enums import ChatType
 from aiogram.fsm.context import FSMContext
 from keyboards.admin_keyboards import (
     get_admin_list_keyboard,
@@ -24,6 +25,8 @@ from utils.loader import bot
 
 
 router = Router()
+router.message.filter(F.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
 
 
 def _admin_list_header_text(is_super: bool) -> str:

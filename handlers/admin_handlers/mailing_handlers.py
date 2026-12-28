@@ -2,6 +2,7 @@ import asyncio
 import logging
 
 from aiogram import F, Router, types
+from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
@@ -24,6 +25,8 @@ from utils.loader import bot
 from utils.premium_emojis import back_button
 
 router = Router()
+router.message.filter(F.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
 logger = logging.getLogger("buyofficial")
 
 

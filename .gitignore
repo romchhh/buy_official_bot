@@ -11,4 +11,9 @@ database_export_*.xlsx
 database/*.db
 database/*.db-wal
 database/*.db-shm
+database/ai_content.sqlite3
+database/ai_content_state.json
 database/__pycache__/
+Content/ai_content_media/
+ai_content_media/
+ai_content_planner.sqlite3

@@ -2,6 +2,7 @@ import os
 from datetime import datetime
 
 from aiogram import F, Router, types
+from aiogram.enums import ChatType
 from aiogram.fsm.context import FSMContext
 from aiogram.types import FSInputFile
 
@@ -17,6 +18,8 @@ from utils.filters import IsAdmin
 from utils.loader import bot
 
 router = Router()
+router.message.filter(F.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
 
 ADMIN_TEXTS = {"👨‍💻 Адмін панель", "Адмін панель 💻", "/admin"}
 STATS_TEXTS = {"Статистика", "📊 Статистика"}

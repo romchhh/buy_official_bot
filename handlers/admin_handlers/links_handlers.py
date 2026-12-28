@@ -1,6 +1,7 @@
 from html import escape
 
 from aiogram import F, Router, types
+from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
@@ -18,6 +19,8 @@ from utils.filters import IsAdmin
 from utils.loader import bot
 
 router = Router()
+router.message.filter(F.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
 LINK_TEXTS = {"Посилання", "🔗 Посилання"}
 
 

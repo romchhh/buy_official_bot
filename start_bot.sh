@@ -22,7 +22,11 @@ elif [ -f "$BOT_DIR/venv/bin/activate" ]; then
   source "$BOT_DIR/venv/bin/activate"
 fi
 
-PYTHON_BIN="$(command -v python3 || command -v python)"
+if [ -x /usr/local/bin/python3 ]; then
+  PYTHON_BIN="/usr/local/bin/python3"
+else
+  PYTHON_BIN="$(command -v python3 || command -v python)"
+fi
 
 _pid_alive() {
   local pid="$1"

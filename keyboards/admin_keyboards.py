@@ -10,6 +10,7 @@ def admin_keyboard() -> ReplyKeyboardMarkup:
         [KeyboardButton(text="📣 Розсилка"), KeyboardButton(text="📊 Статистика")],
         [KeyboardButton(text="🗂 Контент"), KeyboardButton(text="📥 Звернення")],
         [KeyboardButton(text="🔗 Посилання"), KeyboardButton(text="👥 Адміністратори")],
+        [KeyboardButton(text="📝 Канал"), KeyboardButton(text="📰 Парсинг")],
         [KeyboardButton(text="🏠 Меню")],
     ]
 

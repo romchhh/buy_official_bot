@@ -7,6 +7,7 @@ from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
+from ai_content.config import settings as ai_settings
 from utils.catalog import load_catalog
 from utils.loader import bot
 from utils.media_store import MEDIA_DIR
@@ -28,7 +29,7 @@ class PrivateChatMiddleware(BaseMiddleware):
             chat = event.chat
         elif isinstance(event, CallbackQuery) and event.message:
             chat = event.message.chat
-        if chat and chat.type != "private":
+        if chat and chat.type != "private" and chat.id != ai_settings.approval_group_id:
             return None
         return await handler(event, data)
 
@@ -50,6 +51,9 @@ async def main():
     from handlers.admin_handlers.content_handlers import router as content_router
     from handlers.admin_handlers.inbox_handlers import router as inbox_router
     from handlers.client_handlers.inline_handlers import router as inline_router
+    from handlers.admin_handlers.channel_content_handlers import router as channel_content_router
+    from handlers.admin_handlers.parser_handlers import router as parser_router
+    from ai_content import approval_router, setup_scheduler, shutdown_scheduler
 
     validate_runtime()
     dp.message.middleware(PrivateChatMiddleware())
@@ -65,19 +69,34 @@ async def main():
             elif event.inline_query:
                 payload = event.inline_query.query or ""
             elif event.message:
+                if event.message.chat.id == ai_settings.approval_group_id and not (event.message.text or "").startswith("/"):
+                    return result
                 payload = event.message.text or event.message.content_type
             logger.warning("Необроблене оновлення %s: %s", event.event_type, payload)
         return result
+    dp.include_router(approval_router)
     dp.include_router(content_router)
     dp.include_router(inbox_router)
     dp.include_router(inline_router)
     dp.include_router(client_router)
     dp.include_router(admin_router)
+    dp.include_router(channel_content_router)
+    dp.include_router(parser_router)
     dp.include_router(mailing_router)
     dp.include_router(links_router)
     dp.include_router(admin_management_router)
 
+    async def start_ai_content(*_args, **_kwargs):
+        setup_scheduler(bot)
+        if not ai_settings.ai_ready():
+            logger.warning("AI-контент вимкнено: у .env немає OPENAI_API_KEY")
+
+    async def stop_ai_content(*_args, **_kwargs):
+        shutdown_scheduler()
+
     dp.startup.register(on_startup)
+    dp.startup.register(start_ai_content)
+    dp.shutdown.register(stop_ai_content)
     dp.shutdown.register(on_shutdown)
 
     @dp.errors()
@@ -89,9 +108,7 @@ async def main():
 
 
 if __name__ == "__main__":
-    while True:
-        try:
-            asyncio.run(main())
-        except Exception:
-            logger.exception("Бот зупинився, повторний запуск через 5 секунд")
-            asyncio.run(asyncio.sleep(5))
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        logger.info("Бот зупинений вручну")
