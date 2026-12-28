@@ -96,6 +96,15 @@ def _article_slug(page_url: str) -> str:
     return page_url.rstrip("/").rsplit("/", 1)[-1].lower()
 
 
+def _srcset_urls(value: str) -> list[str]:
+    urls = []
+    for part in (value or "").split(","):
+        token = part.strip().split(" ", 1)[0]
+        if token:
+            urls.append(token)
+    return urls
+
+
 def _best_image(soup: BeautifulSoup, page_url: str) -> Optional[str]:
     slug = _article_slug(page_url)
     candidates: list[str] = []
@@ -108,23 +117,32 @@ def _best_image(soup: BeautifulSoup, page_url: str) -> Optional[str]:
         if tag and tag.get("content"):
             candidates.append(urljoin(page_url, tag["content"]))
 
-    for img in soup.find_all("img"):
-        src = img.get("src") or img.get("data-src") or ""
-        if src:
-            candidates.append(urljoin(page_url, src))
+    for tag in soup.find_all(["img", "source"]):
+        for attr in ("src", "data-src", "srcset", "data-srcset"):
+            raw = tag.get(attr) or ""
+            if not raw:
+                continue
+            values = _srcset_urls(raw) if "srcset" in attr else [raw]
+            for src in values:
+                candidates.append(urljoin(page_url, src))
 
     ranked = []
+    seen = set()
     for url in candidates:
-        if not _usable_image(url) or slug not in url.lower():
+        clean = url.split("?", 1)[0]
+        if clean in seen or not _usable_image(clean) or slug not in clean.lower():
             continue
+        seen.add(clean)
         score = 0
-        if "/article/" in url:
+        if "/article/" in clean:
             score += 3
-        if "hero" in url or ".large." in url:
+        if "large_2x" in clean or "landing-big_2x" in clean:
+            score += 5
+        elif "hero" in clean or ".large." in clean:
             score += 2
-        if "/tile/" in url:
+        if "/tile/" in clean:
             score += 1
-        ranked.append((score, url))
+        ranked.append((score, clean))
     if not ranked:
         return None
     ranked.sort(key=lambda item: item[0], reverse=True)

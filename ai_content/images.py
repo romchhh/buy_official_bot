@@ -3,7 +3,7 @@
 
 - #новини: офіційне фото зі сторінки Apple Newsroom, якщо воно є.
 - Інші рубрики: AI-фото 1080×1350 з живим кадром техніки, поверх якого
-  накладаються хештег, заголовок і знак каналу.
+  накладаються логотип каналу і заголовок.
 - Якщо генерація не вдалася — брендована картка-шаблон як запасний варіант.
 """
 
@@ -19,20 +19,21 @@ from typing import Optional
 
 import httpx
 from openai import OpenAI
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from .config import settings
+from .config import ROOT, settings
 from .generator import GeneratedPost, client
 from .rubrics import RUBRICS
 
 logger = logging.getLogger(__name__)
 
 CARD_SIZE = (1080, 1350)
-BRAND_MARK = "Купуй Офіційне"
 BG = "#F5F5F7"
+LOGO_PATH = ROOT / "kupuy_ofitsiine_logo_transparent.png"
+TITLE_FONT_PATH = ROOT / "assets" / "fonts" / "Nunito.ttf"
 
 FONT_CANDIDATES = [
-    Path(__file__).resolve().parent.parent / "assets" / "fonts" / "Brand-Bold.ttf",
+    TITLE_FONT_PATH,
     Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
     Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
     Path("/Library/Fonts/Arial Unicode.ttf"),
@@ -40,12 +41,76 @@ FONT_CANDIDATES = [
     Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
 ]
 
+_LOGO_CACHE: Optional[Image.Image] = None
+
 
 def _load_font(size: int) -> ImageFont.ImageFont:
     for path in FONT_CANDIDATES:
         if path.exists():
-            return ImageFont.truetype(str(path), size)
+            font = ImageFont.truetype(str(path), size)
+            if path == TITLE_FONT_PATH:
+                try:
+                    font.set_variation_by_axes([800])
+                except Exception:
+                    logger.warning("Не вдалося виставити жирність шрифту заголовка")
+            return font
     return ImageFont.load_default()
+
+
+def _logo_image() -> Image.Image:
+    global _LOGO_CACHE
+    if _LOGO_CACHE is None:
+        if not LOGO_PATH.is_file():
+            raise FileNotFoundError(f"Немає файлу логотипа: {LOGO_PATH}")
+        with Image.open(LOGO_PATH) as source:
+            logo = source.convert("RGBA")
+        alpha = logo.getchannel("A").point(lambda value: 0 if value < 18 else value)
+        logo.putalpha(alpha)
+        bbox = alpha.getbbox()
+        _LOGO_CACHE = logo.crop(bbox) if bbox else logo
+    return _LOGO_CACHE.copy()
+
+
+def _recolor_logo(logo: Image.Image, color: tuple[int, int, int]) -> Image.Image:
+    tinted = Image.new("RGBA", logo.size, color + (255,))
+    tinted.putalpha(logo.getchannel("A"))
+    return tinted
+
+
+def _region_luminance(image: Image.Image, box: tuple[int, int, int, int]) -> float:
+    sample = image.crop(box).convert("RGB").resize((24, 12), Image.Resampling.BOX)
+    pixels = list(sample.getdata())
+    if not pixels:
+        return 0
+    return sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pixels) / len(pixels)
+
+
+def overlay_logo(image: Image.Image) -> Image.Image:
+    """Накладає kupuy_ofitsiine_logo_transparent.png у верхній лівий кут."""
+    canvas = image.convert("RGBA")
+    logo = _logo_image()
+    portrait = canvas.height >= canvas.width
+    width_ratio = 0.34 if portrait else 0.16
+    max_w = 420 if portrait else 300
+    min_w = 240 if portrait else 180
+    target_w = min(max_w, max(min_w, int(canvas.width * width_ratio)))
+    target_h = max(1, int(logo.height * (target_w / logo.width)))
+    logo = logo.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+    margin_x = max(28, int(canvas.width * 0.05))
+    margin_y = max(24, int(canvas.height * 0.038))
+    x, y = margin_x, margin_y
+    light_background = _region_luminance(canvas, (x, y, x + target_w, y + target_h)) >= 158
+    logo = _recolor_logo(logo, (28, 28, 30) if light_background else (255, 255, 255))
+
+    if not light_background:
+        shadow_alpha = logo.getchannel("A").point(lambda value: int(value * 0.45))
+        shadow = Image.new("RGBA", logo.size, (0, 0, 0, 255))
+        shadow.putalpha(shadow_alpha)
+        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=2))
+        canvas.alpha_composite(shadow, (x + 1, y + 2))
+    canvas.alpha_composite(logo, (x, y))
+    return canvas
 
 
 def _wrap_title(draw: ImageDraw.ImageDraw, text: str, font, max_width: int) -> list[str]:
@@ -67,31 +132,22 @@ def _wrap_title(draw: ImageDraw.ImageDraw, text: str, font, max_width: int) -> l
 
 def render_template_card(
     title: str,
-    hashtag: str,
     color_hex: str,
     needs_real_photo_note: bool = False,
 ) -> Path:
-    img = Image.new("RGB", CARD_SIZE, color=BG)
+    img = Image.new("RGBA", CARD_SIZE, color=BG)
     draw = ImageDraw.Draw(img)
 
     draw.rectangle([(0, 0), (28, CARD_SIZE[1])], fill=color_hex)
-    draw.rounded_rectangle([(72, 72), (520, 148)], radius=18, fill=color_hex)
 
-    tag_font = _load_font(36)
-    title_font = _load_font(72)
-    mark_font = _load_font(32)
-    tag_color = "white" if _is_dark(color_hex) else "#111111"
-    draw.text((96, 90), hashtag, font=tag_font, fill=tag_color)
-
+    title_font = _load_font(86)
     lines = _wrap_title(draw, title, title_font, max_width=CARD_SIZE[0] - 180)
-    line_height = title_font.size + 18
+    line_height = title_font.size + 16
     total_text_height = line_height * max(len(lines), 1)
     y = CARD_SIZE[1] // 2 - total_text_height // 2
     for line in lines:
         draw.text((90, y), line, font=title_font, fill="#1C1C1E")
         y += line_height
-
-    draw.text((90, CARD_SIZE[1] - 96), BRAND_MARK, font=mark_font, fill="#6E6E73")
 
     if needs_real_photo_note:
         note = "Потрібне живе фото — замініть перед публікацією"
@@ -103,31 +159,43 @@ def render_template_card(
         )
         draw.text((96, CARD_SIZE[1] - 160), note, font=note_font, fill="#1C1C1E")
 
+    img = overlay_logo(img).convert("RGB")
     out_path = settings.media_dir / f"card_{uuid.uuid4().hex}.png"
     img.save(out_path, format="PNG")
     return out_path
 
 
-def _is_dark(hex_color: str) -> bool:
-    hex_color = hex_color.lstrip("#")
-    if len(hex_color) != 6:
-        return True
-    r, g, b = (int(hex_color[i : i + 2], 16) for i in (0, 2, 4))
-    luminance = 0.299 * r + 0.587 * g + 0.114 * b
-    return luminance < 160
+def _newsroom_download_urls(url: str) -> list[str]:
+    clean = url.split("?", 1)[0]
+    larger = clean
+    if clean.endswith(".large.jpg"):
+        larger = clean[: -len(".large.jpg")] + ".large_2x.jpg"
+    elif ".og.jpg" in clean:
+        larger = clean.replace(".og.jpg", ".landing-big_2x.jpg")
+    if larger != clean:
+        return [larger, url]
+    return [url]
 
 
 def download_image(url: str) -> Optional[Path]:
-    try:
-        resp = httpx.get(
-            url,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; KupuyOfitsiyneContentBot/1.0)"},
-            timeout=20,
-            follow_redirects=True,
-        )
-        resp.raise_for_status()
-    except httpx.HTTPError as exc:
-        logger.warning("Не вдалося завантажити зображення %s: %s", url, exc)
+    last_error: Optional[Exception] = None
+    resp = None
+    for candidate in _newsroom_download_urls(url):
+        try:
+            resp = httpx.get(
+                candidate,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; KupuyOfitsiyneContentBot/1.0)"},
+                timeout=20,
+                follow_redirects=True,
+            )
+            resp.raise_for_status()
+            url = candidate
+            break
+        except httpx.HTTPError as exc:
+            last_error = exc
+            resp = None
+    if resp is None:
+        logger.warning("Не вдалося завантажити зображення %s: %s", url, last_error)
         return None
 
     content_type = resp.headers.get("content-type", "")
@@ -209,7 +277,7 @@ def generate_ai_photo(post: GeneratedPost) -> Optional[Path]:
     return out_path
 
 
-def compose_branded_photo(photo_path: Path, title: str, hashtag: str, color_hex: str) -> Path:
+def compose_branded_photo(photo_path: Path, title: str) -> Path:
     with Image.open(photo_path) as source:
         base = _cover_crop(source, CARD_SIZE).convert("RGBA")
 
@@ -223,29 +291,26 @@ def compose_branded_photo(photo_path: Path, title: str, hashtag: str, color_hex:
         alpha = int(28 + 200 * (progress ** 1.15))
         draw.line([(0, y), (CARD_SIZE[0], y)], fill=(12, 12, 14, alpha))
 
-    tag_font = _load_font(34)
-    title_font = _load_font(64)
-    mark_font = _load_font(30)
-    tag_bbox = draw.textbbox((0, 0), hashtag, font=tag_font)
-    tag_w = tag_bbox[2] - tag_bbox[0]
-    tag_h = tag_bbox[3] - tag_bbox[1]
-    pill = (64, 64, 64 + tag_w + 48, 64 + tag_h + 28)
-    draw.rounded_rectangle(pill, radius=18, fill=color_hex)
-    tag_color = "white" if _is_dark(color_hex) else "#111111"
-    draw.text((88, 74), hashtag, font=tag_font, fill=tag_color)
-
-    lines = _wrap_title(draw, title, title_font, max_width=CARD_SIZE[0] - 160)
-    line_height = title_font.size + 14
+    title_font = _load_font(80)
+    lines = _wrap_title(draw, title, title_font, max_width=CARD_SIZE[0] - 144)
+    line_height = title_font.size + 12
     text_block = line_height * max(len(lines), 1)
-    y = CARD_SIZE[1] - 120 - text_block
+    y = CARD_SIZE[1] - 88 - text_block
     for line in lines:
         draw.text((72, y), line, font=title_font, fill="white")
         y += line_height
-    draw.text((72, CARD_SIZE[1] - 78), BRAND_MARK, font=mark_font, fill="#F5F5F7")
 
-    composed = Image.alpha_composite(base, overlay).convert("RGB")
+    composed = overlay_logo(Image.alpha_composite(base, overlay)).convert("RGB")
     out_path = settings.media_dir / f"post_{uuid.uuid4().hex}.jpg"
     composed.save(out_path, format="JPEG", quality=92)
+    return out_path
+
+
+def brand_newsroom_photo(photo_path: Path) -> Path:
+    with Image.open(photo_path) as source:
+        branded = overlay_logo(source.convert("RGBA")).convert("RGB")
+    out_path = settings.media_dir / f"news_{uuid.uuid4().hex}.jpg"
+    branded.save(out_path, format="JPEG", quality=92)
     return out_path
 
 
@@ -253,7 +318,7 @@ def resolve_image(post: GeneratedPost, newsroom_image_url: Optional[str] = None)
     if post.rubric_key == "news" and newsroom_image_url:
         downloaded = download_image(newsroom_image_url)
         if downloaded:
-            return downloaded, "newsroom_photo"
+            return brand_newsroom_photo(downloaded), "newsroom_photo"
 
     rubric = RUBRICS[post.rubric_key]
     title = (post.card_title or post.text.split("\n", 1)[0]).strip()[:60]
@@ -262,14 +327,11 @@ def resolve_image(post: GeneratedPost, newsroom_image_url: Optional[str] = None)
         branded = compose_branded_photo(
             photo_path,
             title=title or rubric.title_ua,
-            hashtag=post.hashtag,
-            color_hex=rubric.color_hex,
         )
         return branded, "ai_photo"
 
     card_path = render_template_card(
         title=title or rubric.title_ua,
-        hashtag=post.hashtag,
         color_hex=rubric.color_hex,
         needs_real_photo_note=post.needs_real_photo,
     )
