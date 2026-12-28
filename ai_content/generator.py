@@ -126,7 +126,9 @@ def _finalize_text(rubric: Rubric, post_text: str, title: str = "") -> str:
 
 def _caption_ready(text: str, rubric_key: str) -> bool:
     from .formatting import caption_fits, format_post_html
-    return caption_fits(format_post_html(text, rubric_key))
+    from .polls import extract_poll
+    caption_text = extract_poll(text).caption_text
+    return caption_fits(format_post_html(caption_text, rubric_key))
 
 
 def _ensure_news_ending(text: str, source_url: str, hashtag: str) -> str:
@@ -184,8 +186,11 @@ def generate_rubric_post(rubric_key: str, topic_hint: Optional[str] = None) -> G
         )
     if rubric.key == "interactive":
         user_prompt += (
-            "Це інтерактив. Дай коротке питання і варіанти відповіді в тексті, "
-            "а читача попроси відповісти в коментарях.\n"
+            "Це інтерактив. Дай коротке питання і рівно 4 варіанти відповіді, "
+            "кожен з нового рядка у форматі «1️⃣ текст», «2️⃣ текст», «3️⃣ текст», «4️⃣ текст». "
+            "Перед варіантами постав рядок «Варіанти для вибору:». "
+            "Після варіантів попроси пояснити вибір у коментарях. "
+            "Не пиши порад про ручне створення опитування: бот сам надішле опитування в канал.\n"
         )
     if recent_topics:
         user_prompt += (

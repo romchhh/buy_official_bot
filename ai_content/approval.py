@@ -26,7 +26,8 @@ from database_functions.admin_db import get_all_admin_ids
 from .config import settings
 from .formatting import caption_fits, format_post_html, post_keyboard
 from .media_paths import resolve_stored_image
-from .storage import storage
+from .polls import extract_poll
+from .storage import PendingPost, storage
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,8 @@ def _approval_question(post) -> str:
         lines.append("Картинка: шаблонна картка")
     elif post.image_kind == "newsroom_photo":
         lines.append("Картинка: офіційне фото Apple Newsroom")
+    if extract_poll(post.text).poll:
+        lines.append("Після фото в канал піде окреме опитування з варіантами.")
     return "\n".join(lines)
 
 
@@ -87,7 +90,7 @@ async def send_for_approval(bot: Bot, post_id: int) -> None:
         logger.error("Для поста #%s немає файлу зображення: %s", post_id, post.image_path)
         return
 
-    caption = format_post_html(post.text, post.rubric_key)
+    caption = _publication_caption(post)
     if not caption_fits(caption):
         raise RuntimeError(f"Підпис поста #{post_id} довший за ліміт Telegram і не буде обрізаний")
 
@@ -98,6 +101,7 @@ async def send_for_approval(bot: Bot, post_id: int) -> None:
         parse_mode="HTML",
         reply_markup=post_keyboard(post),
     )
+    await _send_poll_if_needed(bot, settings.approval_group_id, post, post_message.message_id)
     confirm_message = await bot.send_message(
         chat_id=settings.approval_group_id,
         text=_approval_question(post),
@@ -127,13 +131,31 @@ async def _mark_approval_message(callback: CallbackQuery, new_text: str) -> None
         logger.exception("Не вдалося відредагувати повідомлення підтвердження")
 
 
+def _publication_caption(post: PendingPost) -> str:
+    parts = extract_poll(post.text)
+    return format_post_html(parts.caption_text, post.rubric_key)
+
+
+async def _send_poll_if_needed(bot: Bot, chat_id: int, post: PendingPost, reply_to_message_id: int) -> None:
+    poll = extract_poll(post.text).poll
+    if poll is None:
+        return
+    await bot.send_poll(
+        chat_id=chat_id,
+        question=poll.question,
+        options=poll.options,
+        is_anonymous=True,
+        reply_to_message_id=reply_to_message_id,
+    )
+
+
 async def publish_post(bot: Bot, post_id: int) -> int:
     post = storage.get_post(post_id)
     image_file = resolve_stored_image(post.image_path if post else None)
     if post is None or image_file is None:
         raise RuntimeError("Пост або зображення не знайдено")
 
-    caption = format_post_html(post.text, post.rubric_key)
+    caption = _publication_caption(post)
     if not caption_fits(caption):
         raise RuntimeError("Підпис поста довший за ліміт Telegram і не буде обрізаний")
 
@@ -144,6 +166,7 @@ async def publish_post(bot: Bot, post_id: int) -> int:
         parse_mode="HTML",
         reply_markup=post_keyboard(post),
     )
+    await _send_poll_if_needed(bot, settings.channel_id, post, published.message_id)
     return published.message_id
 
 
