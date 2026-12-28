@@ -2,7 +2,6 @@ from html import escape
 
 from aiogram import F, Router, types
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
 from database_functions.links_db import add_link, delete_link, get_link_by_id, get_link_detailed_stats, update_link_name
@@ -14,13 +13,13 @@ from keyboards.admin_keyboards import (
     get_links_keyboard,
 )
 from states.admin_states import LinkStates
-from utils.admin_ui import safe_edit
-from utils.filters import IsAdmin
+from utils.admin_ui import answer_admin, safe_edit
+from utils.filters import IsAdmin, IsPrivateCallback
 from utils.loader import bot
 
 router = Router()
 router.message.filter(F.chat.type == ChatType.PRIVATE)
-router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(IsPrivateCallback())
 LINK_TEXTS = {"Посилання", "🔗 Посилання"}
 
 
@@ -62,11 +61,7 @@ async def show_link_stats(callback: types.CallbackQuery):
     if not text:
         await callback.answer("Посилання не знайдено", show_alert=True)
         return
-    try:
-        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=get_link_stats_keyboard(link_id))
-    except TelegramBadRequest:
-        await callback.answer("Статистика вже актуальна")
-        return
+    await safe_edit(callback, text, get_link_stats_keyboard(link_id))
     await callback.answer()
 
 
@@ -74,7 +69,7 @@ async def show_link_stats(callback: types.CallbackQuery):
 async def edit_link_start(callback: types.CallbackQuery, state: FSMContext):
     link_id = int(callback.data.split("_")[2])
     await state.update_data(edit_link_id=link_id)
-    await callback.message.answer("Введіть нову назву для посилання:", reply_markup=cancel_button())
+    await answer_admin(callback, "Введіть нову назву для посилання:", reply_markup=cancel_button(), parse_mode=None)
     await state.set_state(LinkStates.waiting_for_edit_name)
     await callback.answer()
 
@@ -99,9 +94,11 @@ async def process_edit_link(message: types.Message, state: FSMContext):
 
 @router.callback_query(IsAdmin(), F.data.startswith("delete_link_"))
 async def delete_link_confirm(callback: types.CallbackQuery):
-    await callback.message.edit_text(
+    await safe_edit(
+        callback,
         "Видалити це посилання?\nЦю дію не можна скасувати.",
-        reply_markup=get_delete_link_confirm_keyboard(int(callback.data.split("_")[2])),
+        get_delete_link_confirm_keyboard(int(callback.data.split("_")[2])),
+        parse_mode=None,
     )
     await callback.answer()
 
@@ -109,10 +106,10 @@ async def delete_link_confirm(callback: types.CallbackQuery):
 @router.callback_query(IsAdmin(), F.data.startswith("confirm_delete_"))
 async def delete_link_process(callback: types.CallbackQuery):
     delete_link(int(callback.data.split("_")[2]))
-    await callback.message.edit_text(
+    await safe_edit(
+        callback,
         "Посилання видалено.\n\n" + links_home_text(),
-        parse_mode="HTML",
-        reply_markup=get_links_keyboard(),
+        get_links_keyboard(),
     )
     await callback.answer()
 
@@ -125,7 +122,7 @@ async def back_to_links(callback: types.CallbackQuery):
 
 @router.callback_query(IsAdmin(), F.data == "add_link")
 async def start_add_link(callback: types.CallbackQuery, state: FSMContext):
-    await callback.message.answer("Введіть назву для нового посилання:", reply_markup=cancel_button())
+    await answer_admin(callback, "Введіть назву для нового посилання:", reply_markup=cancel_button(), parse_mode=None)
     await state.set_state(LinkStates.waiting_for_name)
     await callback.answer()
 

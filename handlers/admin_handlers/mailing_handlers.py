@@ -20,13 +20,13 @@ from keyboards.admin_keyboards import (
 )
 from states.admin_states import Mailing
 from utils.admin_functions import format_message_text, parse_url_buttons
-from utils.filters import IsAdmin
+from utils.filters import IsAdmin, IsPrivateCallback
 from utils.loader import bot
 from utils.premium_emojis import back_button
 
 router = Router()
 router.message.filter(F.chat.type == ChatType.PRIVATE)
-router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(IsPrivateCallback())
 logger = logging.getLogger("buyofficial")
 
 
@@ -56,6 +56,17 @@ async def edit_or_send(callback: CallbackQuery, text: str, reply_markup=None, pa
             if message.photo or message.video or message.document:
                 return await message.answer(text, reply_markup=reply_markup, parse_mode=parse_mode)
             return await message.edit_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
+        except TelegramBadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return None
+    elif callback.inline_message_id:
+        try:
+            return await bot.edit_message_text(
+                text,
+                inline_message_id=callback.inline_message_id,
+                reply_markup=reply_markup,
+                parse_mode=parse_mode,
+            )
         except TelegramBadRequest as exc:
             if "message is not modified" in str(exc).lower():
                 return None

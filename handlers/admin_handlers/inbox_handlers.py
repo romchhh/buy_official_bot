@@ -17,13 +17,13 @@ from database_functions.feedback_db import (
 )
 from states.admin_states import InboxReply
 from utils.admin_ui import safe_edit
-from utils.filters import IsAdmin
+from utils.filters import IsAdmin, IsPrivateCallback
 from utils.loader import bot
 from utils.premium_emojis import back_button, next_button, prev_button
 
 router = Router()
 router.message.filter(F.chat.type == ChatType.PRIVATE)
-router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(IsPrivateCallback())
 PAGE_SIZE = 6
 
 

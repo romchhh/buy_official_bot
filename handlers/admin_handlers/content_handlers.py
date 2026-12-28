@@ -7,18 +7,19 @@ from aiogram import F, Router, types
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
-from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
+from aiogram.types import FSInputFile, InaccessibleMessage, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 
 from states.admin_states import ContentEdit
 from utils.catalog import category_keys, load_catalog, save_catalog, sync_accessories_index
 from utils.premium_emojis import back_button, next_button, prev_button
-from utils.filters import IsAdmin
+from utils.admin_ui import answer_admin
+from utils.filters import IsAdmin, IsPrivateCallback
 from utils.loader import bot
 from utils.media_store import MEDIA_DIR, local_photo_path
 
 router = Router()
 router.message.filter(F.chat.type == ChatType.PRIVATE)
-router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(IsPrivateCallback())
 PAGE_SIZE = 8
 URL_FIELDS = {"url", "map_url"}
 
@@ -77,9 +78,12 @@ def section_count(section: str) -> int:
 
 
 async def admin_render(event, text: str, markup=None, photo: str | None = None):
-    message = event.message if isinstance(event, types.CallbackQuery) else event
+    callback = event if isinstance(event, types.CallbackQuery) else None
+    message = event.message if callback else event
+    if isinstance(message, InaccessibleMessage):
+        message = None
     use_photo = bool(photo) and len(text) <= 1024
-    if isinstance(event, types.CallbackQuery) and message is not None:
+    if callback and message is not None:
         try:
             if use_photo and message.photo:
                 await message.edit_media(
@@ -90,6 +94,18 @@ async def admin_render(event, text: str, markup=None, photo: str | None = None):
             if not use_photo and not message.photo:
                 await message.edit_text(text, parse_mode="HTML", reply_markup=markup)
                 return
+        except TelegramBadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+    if callback and message is None and callback.inline_message_id and not use_photo:
+        try:
+            await bot.edit_message_text(
+                text,
+                inline_message_id=callback.inline_message_id,
+                parse_mode="HTML",
+                reply_markup=markup,
+            )
+            return
         except TelegramBadRequest as exc:
             if "message is not modified" in str(exc).lower():
                 return
@@ -452,7 +468,8 @@ async def content_edit_field(callback: types.CallbackQuery, state: FSMContext):
     await state.set_state(ContentEdit.waiting_value)
     await callback.answer()
     hint = "\nПосилання має починатися з https://." if field in URL_FIELDS else ""
-    await callback.message.answer(
+    await answer_admin(
+        callback,
         f"Надішліть нове значення для поля «{FIELD_TITLES.get(field, field)}».\nЩоб очистити поле, надішліть «-».{hint}",
         reply_markup=cancel_keyboard(),
     )
@@ -501,7 +518,7 @@ async def content_photo_ask(callback: types.CallbackQuery, state: FSMContext):
         return
     await state.set_state(ContentEdit.waiting_photo)
     await callback.answer()
-    await callback.message.answer("Надішліть нове фото. Щоб прибрати фото, надішліть «-».", reply_markup=cancel_keyboard())
+    await answer_admin(callback, "Надішліть нове фото. Щоб прибрати фото, надішліть «-».", reply_markup=cancel_keyboard())
 
 
 async def save_photo_file(photo) -> str:
@@ -640,7 +657,7 @@ async def content_add(callback: types.CallbackQuery, state: FSMContext):
     await state.update_data(new_step="title", new_item={})
     await state.set_state(ContentEdit.waiting_new)
     await callback.answer()
-    await callback.message.answer("Надішліть назву нового пункту.", reply_markup=cancel_keyboard())
+    await answer_admin(callback, "Надішліть назву нового пункту.", reply_markup=cancel_keyboard())
 
 
 async def finish_new_item(message: types.Message, state: FSMContext, section: str, group: str, item: dict):
@@ -734,7 +751,7 @@ async def content_add_category(callback: types.CallbackQuery, state: FSMContext)
     await state.update_data(content_section=section)
     await state.set_state(ContentEdit.waiting_category)
     await callback.answer()
-    await callback.message.answer("Надішліть ключ нової категорії латиницею, наприклад Vision.", reply_markup=cancel_keyboard())
+    await answer_admin(callback, "Надішліть ключ нової категорії латиницею, наприклад Vision.", reply_markup=cancel_keyboard())
 
 
 @router.message(IsAdmin(), ContentEdit.waiting_category, F.text)
@@ -810,7 +827,7 @@ async def content_city_name_ask(callback: types.CallbackQuery, state: FSMContext
     await state.set_state(ContentEdit.waiting_city)
     await state.update_data(city_mode="rename")
     await callback.answer()
-    await callback.message.answer("Надішліть нову назву міста.", reply_markup=cancel_keyboard())
+    await answer_admin(callback, "Надішліть нову назву міста.", reply_markup=cancel_keyboard())
 
 
 @router.callback_query(IsAdmin(), F.data == "ct:addcity")
@@ -818,7 +835,7 @@ async def content_city_add(callback: types.CallbackQuery, state: FSMContext):
     await state.set_state(ContentEdit.waiting_city)
     await state.update_data(city_mode="key")
     await callback.answer()
-    await callback.message.answer("Надішліть ключ міста латиницею, наприклад Lutsk.", reply_markup=cancel_keyboard())
+    await answer_admin(callback, "Надішліть ключ міста латиницею, наприклад Lutsk.", reply_markup=cancel_keyboard())
 
 
 @router.message(IsAdmin(), ContentEdit.waiting_city, F.text)

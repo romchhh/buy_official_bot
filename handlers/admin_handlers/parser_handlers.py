@@ -9,13 +9,13 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPrevie
 from ai_content.pipeline import AiContentNotReady, create_news_draft_for_url, create_news_drafts
 from ai_content.scheduler import last_newsroom_poll_at, mark_newsroom_polled
 from ai_content.sources.newsroom import preview_newsroom_feed
-from utils.admin_ui import safe_edit
-from utils.filters import IsAdmin
+from utils.admin_ui import answer_admin, safe_edit
+from utils.filters import IsAdmin, IsPrivateCallback
 from utils.loader import bot
 
 router = Router()
 router.message.filter(F.chat.type == ChatType.PRIVATE)
-router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(IsPrivateCallback())
 
 PARSER_TEXTS = {"📰 Парсинг", "Парсинг"}
 _PREVIEWS: dict[int, list[dict]] = {}
@@ -131,7 +131,7 @@ async def scan_parser(callback: types.CallbackQuery):
     try:
         items = await asyncio.to_thread(preview_newsroom_feed)
     except Exception:
-        await callback.message.answer("Не вдалося розібрати стрічку Apple Newsroom. Дивіться логи бота.")
+        await answer_admin(callback, "Не вдалося розібрати стрічку Apple Newsroom. Дивіться логи бота.")
         return
     await _show_parser(callback, callback.from_user.id, items)
 
@@ -144,17 +144,17 @@ async def run_parser(callback: types.CallbackQuery):
         mark_newsroom_polled()
         items = await asyncio.to_thread(preview_newsroom_feed)
     except AiContentNotReady as exc:
-        await callback.message.answer(str(exc))
+        await answer_admin(callback, str(exc))
         return
     except Exception:
-        await callback.message.answer("Не вдалося запустити парсер. Дивіться логи бота.")
+        await answer_admin(callback, "Не вдалося запустити парсер. Дивіться логи бота.")
         return
     if ids:
         created = ", ".join(f"#{post_id}" for post_id in ids)
         text = f"Парсер створив чернетки {created}. Вони вже в групі підтвердження."
     else:
         text = "Парсер не знайшов нових релевантних статей для чернеток."
-    await callback.message.answer(text)
+    await answer_admin(callback, text)
     await _show_parser(callback, callback.from_user.id, items)
 
 
@@ -176,13 +176,13 @@ async def take_article(callback: types.CallbackQuery):
         post_id = await create_news_draft_for_url(bot, item["url"])
         refreshed = await asyncio.to_thread(preview_newsroom_feed)
     except AiContentNotReady as exc:
-        await callback.message.answer(str(exc))
+        await answer_admin(callback, str(exc))
         return
     except Exception as exc:
-        await callback.message.answer(f"Не вдалося взяти статтю: {exc}")
+        await answer_admin(callback, f"Не вдалося взяти статтю: {exc}")
         return
     if post_id is None:
-        await callback.message.answer("Статтю пропущено: вона не підійшла для каналу.")
+        await answer_admin(callback, "Статтю пропущено: вона не підійшла для каналу.")
     else:
-        await callback.message.answer(f"Чернетку #{post_id} надіслано в групу підтвердження.")
+        await answer_admin(callback, f"Чернетку #{post_id} надіслано в групу підтвердження.")
     await _show_parser(callback, callback.from_user.id, refreshed)

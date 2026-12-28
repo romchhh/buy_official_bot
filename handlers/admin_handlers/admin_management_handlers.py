@@ -9,7 +9,8 @@ from keyboards.admin_keyboards import (
     get_transfer_super_confirm_keyboard,
 )
 from keyboards.client_keyboards import get_start_keyboard
-from utils.filters import IsAdmin, IsSuperAdmin
+from utils.admin_ui import safe_edit
+from utils.filters import IsAdmin, IsPrivateCallback, IsSuperAdmin
 from database_functions.admin_db import (
     get_all_admins,
     remove_admin,
@@ -26,7 +27,7 @@ from utils.loader import bot
 
 router = Router()
 router.message.filter(F.chat.type == ChatType.PRIVATE)
-router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(IsPrivateCallback())
 
 
 def _admin_list_header_text(is_super: bool) -> str:
@@ -72,12 +73,12 @@ async def admin_add_new_callback(callback: types.CallbackQuery, state: FSMContex
         await callback.answer("❌ У вас немає прав для додавання адміністраторів", show_alert=True)
         return
 
-    await callback.message.edit_text(
+    await safe_edit(
+        callback,
         "➕ <b>Додавання адміністратора</b>\n\n"
         "Введіть ID користувача або username (з @ або без):\n\n"
         "<i>💡 Користувач повинен бути в базі даних бота</i>",
-        parse_mode="HTML",
-        reply_markup=get_cancel_keyboard()
+        get_cancel_keyboard(),
     )
     await state.set_state(AdminManagement.waiting_for_admin_id)
     await callback.answer()
@@ -92,12 +93,12 @@ async def admin_transfer_super_ask(callback: types.CallbackQuery):
     uname = get_username_by_user_id(target_id)
     raw_label = f"@{uname}" if uname else f"ID: {target_id}"
     label = html_module.escape(raw_label)
-    await callback.message.edit_text(
+    await safe_edit(
+        callback,
         "👑 <b>Передача прав суперадміна</b>\n\n"
         f"Ви зробите звичайним адміном себе, а <b>{label}</b> стане суперадміном.\n\n"
         "Підтвердити?",
-        parse_mode="HTML",
-        reply_markup=get_transfer_super_confirm_keyboard(target_id),
+        get_transfer_super_confirm_keyboard(target_id),
     )
     await callback.answer()
 
@@ -126,17 +127,17 @@ async def admin_transfer_super_yes(callback: types.CallbackQuery):
     admins = get_all_admins()
     is_super = is_superadmin(actor_id)
     if not admins:
-        await callback.message.edit_text(
+        await safe_edit(
+            callback,
             "👑 <b>Список адміністраторів</b>\n\n"
             "Немає зареєстрованих адміністраторів.",
-            parse_mode="HTML",
-            reply_markup=get_admin_list_keyboard([], is_super),
+            get_admin_list_keyboard([], is_super),
         )
         return
-    await callback.message.edit_text(
+    await safe_edit(
+        callback,
         _admin_list_header_text(is_super).rstrip(),
-        parse_mode="HTML",
-        reply_markup=get_admin_list_keyboard(admins, is_super),
+        get_admin_list_keyboard(admins, is_super),
     )
 
 
@@ -146,17 +147,17 @@ async def admin_transfer_super_no(callback: types.CallbackQuery):
     is_super = is_superadmin(user_id)
     admins = get_all_admins()
     if not admins:
-        await callback.message.edit_text(
+        await safe_edit(
+            callback,
             "👑 <b>Список адміністраторів</b>\n\n"
             "Немає зареєстрованих адміністраторів.",
-            parse_mode="HTML",
-            reply_markup=get_admin_list_keyboard([], is_super),
+            get_admin_list_keyboard([], is_super),
         )
     else:
-        await callback.message.edit_text(
+        await safe_edit(
+            callback,
             _admin_list_header_text(is_super).rstrip(),
-            parse_mode="HTML",
-            reply_markup=get_admin_list_keyboard(admins, is_super),
+            get_admin_list_keyboard(admins, is_super),
         )
     await callback.answer()
 
@@ -322,18 +323,18 @@ async def admin_remove_by_button(callback: types.CallbackQuery):
         is_super = is_superadmin(user_id)
 
         if not admins:
-            await callback.message.edit_text(
+            await safe_edit(
+                callback,
                 "👑 <b>Список адміністраторів</b>\n\n"
                 "Немає зареєстрованих адміністраторів.",
-                parse_mode="HTML",
-                reply_markup=get_admin_list_keyboard([], is_super)
+                get_admin_list_keyboard([], is_super),
             )
             return
         
-        await callback.message.edit_text(
+        await safe_edit(
+            callback,
             _admin_list_header_text(is_super).rstrip(),
-            parse_mode="HTML",
-            reply_markup=get_admin_list_keyboard(admins, is_super),
+            get_admin_list_keyboard(admins, is_super),
         )
     else:
         await callback.answer("Не вдалося видалити адміністратора", show_alert=True)
@@ -350,17 +351,17 @@ async def admin_cancel_callback(callback: types.CallbackQuery, state: FSMContext
     admins = get_all_admins()
     
     if not admins:
-        await callback.message.edit_text(
+        await safe_edit(
+            callback,
             "👑 <b>Список адміністраторів</b>\n\n"
             "Немає зареєстрованих адміністраторів.",
-            parse_mode="HTML",
-            reply_markup=get_admin_list_keyboard([], is_super)
+            get_admin_list_keyboard([], is_super),
         )
     else:
-        await callback.message.edit_text(
+        await safe_edit(
+            callback,
             _admin_list_header_text(is_super).rstrip(),
-            parse_mode="HTML",
-            reply_markup=get_admin_list_keyboard(admins, is_super),
+            get_admin_list_keyboard(admins, is_super),
         )
 
     await callback.answer()

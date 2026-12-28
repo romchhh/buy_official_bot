@@ -8,13 +8,13 @@ from ai_content.pipeline import AiContentNotReady, create_news_drafts, create_ru
 from ai_content.rubrics import RUBRICS
 from ai_content.scheduler import next_jobs_summary
 from ai_content.storage import storage
-from utils.admin_ui import safe_edit
-from utils.filters import IsAdmin
+from utils.admin_ui import answer_admin, safe_edit
+from utils.filters import IsAdmin, IsPrivateCallback
 from utils.loader import bot
 
 router = Router()
 router.message.filter(F.chat.type == ChatType.PRIVATE)
-router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(IsPrivateCallback())
 
 CHANNEL_TEXTS = {"📝 Канал", "Канал"}
 
@@ -80,17 +80,17 @@ async def run_newsroom(callback: types.CallbackQuery):
     try:
         ids = await create_news_drafts(bot)
     except AiContentNotReady as exc:
-        await callback.message.answer(str(exc))
+        await answer_admin(callback, str(exc))
         return
     except Exception:
-        await callback.message.answer("Не вдалося перевірити Apple Newsroom. Дивіться логи бота.")
+        await answer_admin(callback, "Не вдалося перевірити Apple Newsroom. Дивіться логи бота.")
         return
     text = (
         f"Створив чернеток: {len(ids)}. Вони вже в групі підтвердження."
         if ids else
         "Нових релевантних статей в Apple Newsroom немає."
     )
-    await callback.message.answer(text)
+    await answer_admin(callback, text)
     await safe_edit(callback, content_status_text(), content_keyboard())
 
 
@@ -119,12 +119,12 @@ async def run_current_slot(callback: types.CallbackQuery):
     try:
         post_id = await create_rubric_draft(bot, rubric.key)
     except AiContentNotReady as exc:
-        await callback.message.answer(str(exc))
+        await answer_admin(callback, str(exc))
         return
     except Exception:
-        await callback.message.answer("Не вдалося згенерувати пост. Дивіться логи бота.")
+        await answer_admin(callback, "Не вдалося згенерувати пост. Дивіться логи бота.")
         return
-    await callback.message.answer(f"Чернетку #{post_id} надіслано в групу підтвердження.")
+    await answer_admin(callback, f"Чернетку #{post_id} надіслано в групу підтвердження.")
     await safe_edit(callback, content_status_text(), content_keyboard())
 
 
@@ -148,10 +148,10 @@ async def generate_rubric(callback: types.CallbackQuery):
             post_id = await create_rubric_draft(bot, rubric_key)
             text = f"Чернетку #{post_id} надіслано в групу підтвердження."
     except AiContentNotReady as exc:
-        await callback.message.answer(str(exc))
+        await answer_admin(callback, str(exc))
         return
     except Exception:
-        await callback.message.answer("Не вдалося згенерувати пост. Дивіться логи бота.")
+        await answer_admin(callback, "Не вдалося згенерувати пост. Дивіться логи бота.")
         return
-    await callback.message.answer(text)
+    await answer_admin(callback, text)
     await safe_edit(callback, content_status_text(), content_keyboard())

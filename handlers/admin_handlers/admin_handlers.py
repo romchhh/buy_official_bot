@@ -14,12 +14,12 @@ from keyboards.client_keyboards import get_start_keyboard
 from utils.admin_functions import format_statistics_message, generate_database_export
 from utils.admin_ui import safe_edit
 from utils.catalog import load_catalog
-from utils.filters import IsAdmin
+from utils.filters import IsAdmin, IsPrivateCallback
 from utils.loader import bot
 
 router = Router()
 router.message.filter(F.chat.type == ChatType.PRIVATE)
-router.callback_query.filter(F.message.chat.type == ChatType.PRIVATE)
+router.callback_query.filter(IsPrivateCallback())
 
 ADMIN_TEXTS = {"👨‍💻 Адмін панель", "Адмін панель 💻", "/admin"}
 STATS_TEXTS = {"Статистика", "📊 Статистика"}
@@ -83,7 +83,7 @@ async def refresh_statistics(callback: types.CallbackQuery):
 @router.callback_query(IsAdmin(), F.data == "export_database")
 async def export_database(callback: types.CallbackQuery):
     await callback.answer("Готую файл")
-    chat_id = callback.message.chat.id if callback.message is not None else callback.from_user.id
+    chat_id = callback.from_user.id
     await bot.send_message(chat_id, "<b>Експорт бази</b>\nФормую Excel-файл.", parse_mode="HTML")
     filename, users_count, links_count = generate_database_export()
     try:
