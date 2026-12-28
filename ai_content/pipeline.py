@@ -14,6 +14,7 @@ from .approval import send_for_approval
 from .config import settings
 from .generator import generate_rubric_post, generate_news_post, GeneratedPost
 from .images import resolve_image
+from .media_paths import store_image_path
 from .sources.newsroom import (
     NewsroomArticle,
     enrich_with_page_content,
@@ -43,7 +44,7 @@ async def _dispatch(bot: Bot, post: GeneratedPost, newsroom_image_url: Optional[
         rubric_key=post.rubric_key,
         hashtag=post.hashtag,
         text=post.text,
-        image_path=str(image_path),
+        image_path=store_image_path(image_path),
         image_kind=image_kind,
         source_url=post.source_url,
         meta={

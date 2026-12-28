@@ -97,6 +97,25 @@ class Storage:
             seen_columns = {row["name"] for row in conn.execute("PRAGMA table_info(seen_newsroom_articles)")}
             if "reason" not in seen_columns:
                 conn.execute("ALTER TABLE seen_newsroom_articles ADD COLUMN reason TEXT")
+        self.normalize_image_paths()
+
+    def normalize_image_paths(self) -> None:
+        from .media_paths import resolve_stored_image, store_image_path
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, image_path FROM pending_posts WHERE image_path IS NOT NULL"
+            ).fetchall()
+            for row in rows:
+                resolved = resolve_stored_image(row["image_path"])
+                if resolved is None:
+                    continue
+                stored = store_image_path(resolved)
+                if stored != row["image_path"]:
+                    conn.execute(
+                        "UPDATE pending_posts SET image_path=? WHERE id=?",
+                        (stored, row["id"]),
+                    )
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:

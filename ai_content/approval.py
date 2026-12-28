@@ -8,7 +8,6 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from html import escape
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
@@ -26,6 +25,7 @@ from database_functions.admin_db import get_all_admin_ids
 
 from .config import settings
 from .formatting import caption_fits, format_post_html, post_keyboard
+from .media_paths import resolve_stored_image
 from .storage import storage
 
 logger = logging.getLogger(__name__)
@@ -82,8 +82,9 @@ async def send_for_approval(bot: Bot, post_id: int) -> None:
     if post is None:
         logger.error("post_id=%s не знайдено для надсилання на апрув", post_id)
         return
-    if not post.image_path or not Path(post.image_path).exists():
-        logger.error("Для поста #%s немає файлу зображення", post_id)
+    image_file = resolve_stored_image(post.image_path)
+    if image_file is None:
+        logger.error("Для поста #%s немає файлу зображення: %s", post_id, post.image_path)
         return
 
     caption = format_post_html(post.text, post.rubric_key)
@@ -92,7 +93,7 @@ async def send_for_approval(bot: Bot, post_id: int) -> None:
 
     post_message: Message = await bot.send_photo(
         chat_id=settings.approval_group_id,
-        photo=FSInputFile(post.image_path),
+        photo=FSInputFile(image_file),
         caption=caption,
         parse_mode="HTML",
         reply_markup=post_keyboard(post),
@@ -128,7 +129,8 @@ async def _mark_approval_message(callback: CallbackQuery, new_text: str) -> None
 
 async def publish_post(bot: Bot, post_id: int) -> int:
     post = storage.get_post(post_id)
-    if post is None or not post.image_path:
+    image_file = resolve_stored_image(post.image_path if post else None)
+    if post is None or image_file is None:
         raise RuntimeError("Пост або зображення не знайдено")
 
     caption = format_post_html(post.text, post.rubric_key)
@@ -137,7 +139,7 @@ async def publish_post(bot: Bot, post_id: int) -> int:
 
     published = await bot.send_photo(
         chat_id=settings.channel_id,
-        photo=FSInputFile(post.image_path),
+        photo=FSInputFile(image_file),
         caption=caption,
         parse_mode="HTML",
         reply_markup=post_keyboard(post),
