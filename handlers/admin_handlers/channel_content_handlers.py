@@ -22,6 +22,7 @@ from ai_content.scheduler import next_jobs_summary
 from ai_content.storage import storage
 from keyboards.admin_keyboards import admin_keyboard, cancel_button
 from states.admin_states import ChannelPost
+from utils.admin_functions import format_message_text
 from utils.admin_ui import answer_admin, safe_edit
 from utils.filters import IsAdmin, IsPrivateCallback
 from utils.loader import bot
@@ -126,7 +127,7 @@ async def _collect_album(message: types.Message) -> list[types.Message] | None:
 
 def _album_caption(messages: list[types.Message]) -> str:
     for item in messages:
-        caption = (item.caption or "").strip()
+        caption = format_message_text(item).strip()
         if caption:
             return caption
     return ""
@@ -374,7 +375,7 @@ async def manual_post_need_photo(message: types.Message):
 
 @router.message(IsAdmin(), ChannelPost.waiting_text, F.text)
 async def manual_post_text(message: types.Message, state: FSMContext):
-    text = (message.text or "").strip()
+    text = format_message_text(message).strip()
     if not text:
         await message.answer("Текст порожній. Надішліть текст поста.")
         return

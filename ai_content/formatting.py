@@ -24,6 +24,11 @@ EMOJI_RE = re.compile(
     "]+"
 )
 HASHTAG_RE = re.compile(r"^#[^\s#]+$")
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+HTML_MARKUP_RE = re.compile(
+    r"</?(?:a|b|i|u|s|code|pre|blockquote|tg-spoiler|tg-emoji)\b",
+    re.IGNORECASE,
+)
 
 RUBRIC_EMOJI = {
     "ecosystem": "🔗",
@@ -66,8 +71,37 @@ def _preferred_labels(url: str) -> list[str]:
     return ["посиланні", "посилання", "тут"]
 
 
+def _has_html_markup(text: str) -> bool:
+    return bool(HTML_MARKUP_RE.search(text or ""))
+
+
 def hide_links_html(text: str) -> str:
     """Ховає URL у слова поруч: читач бачить клікабельний текст, а не сире посилання."""
+    if not text:
+        return ""
+    if _has_html_markup(text):
+        return _hide_links_preserving_html(text)
+    return _hide_plain_links_html(text)
+
+
+def _hide_links_preserving_html(text: str) -> str:
+    parts: list[str] = []
+    in_anchor = False
+    for chunk in re.split(r"(<[^>]+>)", text):
+        if not chunk:
+            continue
+        if HTML_TAG_RE.fullmatch(chunk):
+            parts.append(chunk)
+            if re.match(r"<a\s", chunk, re.IGNORECASE):
+                in_anchor = True
+            elif re.match(r"</a>", chunk, re.IGNORECASE):
+                in_anchor = False
+            continue
+        parts.append(escape(chunk) if in_anchor else _hide_plain_links_html(chunk))
+    return "".join(parts)
+
+
+def _hide_plain_links_html(text: str) -> str:
     if not text:
         return ""
 
@@ -166,14 +200,19 @@ def format_post_html(text: str, rubric_key: str) -> str:
     hashtag = ""
     while body_lines and not body_lines[-1].strip():
         body_lines.pop()
-    if body_lines and HASHTAG_RE.match(body_lines[-1].strip()):
-        hashtag = body_lines[-1].strip()
+    if body_lines and HASHTAG_RE.match(visible_caption(body_lines[-1]).strip()):
+        hashtag = visible_caption(body_lines[-1]).strip()
         body_lines = body_lines[:-1]
         while body_lines and not body_lines[-1].strip():
             body_lines.pop()
 
     first_html = hide_links_html(first)
-    html = f"<b>{first_html}</b>" if len(first) <= HOOK_LIMIT else first_html
+    already_bold = first_html.startswith("<b>") and first_html.endswith("</b>")
+    html = (
+        first_html
+        if already_bold or len(visible_caption(first)) > HOOK_LIMIT
+        else f"<b>{first_html}</b>"
+    )
     rest = "\n".join(body_lines)
     if rest:
         html += f"\n{hide_links_html(rest)}"
