@@ -1,10 +1,16 @@
+import asyncio
 import uuid
 from pathlib import Path
 
 from aiogram import F, Router, types
 from aiogram.enums import ChatType
 from aiogram.fsm.context import FSMContext
-from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove
+from aiogram.types import (
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputMediaPhoto,
+)
 
 from ai_content.config import settings
 from ai_content.formatting import caption_fits, format_post_html
@@ -68,7 +74,7 @@ def content_status_text() -> str:
         + "\n\nПланові пости йдуть за тижневим ритмом. "
         "Newsroom перевіряється окремо і лише свіжі релевантні новини "
         "переказуються українською та йдуть на апрув. "
-        "Кнопка «Створити пост» публікує в канал фото і текст, які надішле адмін."
+        "Кнопка «Створити пост» публікує в канал одне фото або медіагрупу з підписом."
     )
 
 
@@ -97,6 +103,42 @@ def _admin_image_file_id(message: types.Message) -> str | None:
     return None
 
 
+_album_lock = asyncio.Lock()
+_album_buffers: dict[str, list[types.Message]] = {}
+
+
+async def _collect_album(message: types.Message) -> list[types.Message] | None:
+    group_id = message.media_group_id
+    if not group_id:
+        return [message]
+    async with _album_lock:
+        bucket = _album_buffers.setdefault(group_id, [])
+        bucket.append(message)
+        is_first = len(bucket) == 1
+    if not is_first:
+        return None
+    await asyncio.sleep(1.0)
+    async with _album_lock:
+        messages = _album_buffers.pop(group_id, [])
+    messages.sort(key=lambda item: item.message_id)
+    return messages
+
+
+def _album_caption(messages: list[types.Message]) -> str:
+    for item in messages:
+        caption = (item.caption or "").strip()
+        if caption:
+            return caption
+    return ""
+
+
+def _image_paths_from_state(data: dict) -> list[Path]:
+    raw_paths = data.get("image_paths") or []
+    if not raw_paths and data.get("image_path"):
+        raw_paths = [data["image_path"]]
+    return [Path(path) for path in raw_paths if Path(path).is_file()]
+
+
 async def _save_admin_photo(message: types.Message) -> Path:
     file_id = _admin_image_file_id(message)
     if not file_id:
@@ -107,11 +149,32 @@ async def _save_admin_photo(message: types.Message) -> Path:
     return brand_manual_photo(raw_path)
 
 
+async def _send_photos(chat_id: int, image_paths: list[Path], caption: str) -> types.Message:
+    if len(image_paths) == 1:
+        return await bot.send_photo(
+            chat_id=chat_id,
+            photo=FSInputFile(image_paths[0]),
+            caption=caption,
+            parse_mode="HTML",
+        )
+    media = []
+    for index, path in enumerate(image_paths):
+        media.append(
+            InputMediaPhoto(
+                media=FSInputFile(path),
+                caption=caption if index == 0 else None,
+                parse_mode="HTML" if index == 0 else None,
+            )
+        )
+    sent = await bot.send_media_group(chat_id=chat_id, media=media)
+    return sent[0]
+
+
 async def _show_manual_preview(message: types.Message, state: FSMContext) -> None:
     data = await state.get_data()
     text = (data.get("text") or "").strip()
-    image_path = Path(data.get("image_path") or "")
-    if not text or not image_path.is_file():
+    image_paths = _image_paths_from_state(data)
+    if not text or not image_paths:
         await message.answer("Потрібні і фото, і текст поста.")
         return
     caption = _manual_caption(text)
@@ -120,11 +183,23 @@ async def _show_manual_preview(message: types.Message, state: FSMContext) -> Non
         await state.set_state(ChannelPost.waiting_text)
         return
     await state.set_state(ChannelPost.confirm)
-    await message.answer_photo(
-        photo=FSInputFile(image_path),
-        caption=caption,
-        parse_mode="HTML",
-    )
+    if len(image_paths) == 1:
+        await message.answer_photo(
+            photo=FSInputFile(image_paths[0]),
+            caption=caption,
+            parse_mode="HTML",
+        )
+    else:
+        await message.answer_media_group(
+            [
+                InputMediaPhoto(
+                    media=FSInputFile(path),
+                    caption=caption if index == 0 else None,
+                    parse_mode="HTML" if index == 0 else None,
+                )
+                for index, path in enumerate(image_paths)
+            ]
+        )
     await message.answer(
         "Так пост виглядатиме в каналі. Опублікувати?",
         reply_markup=_confirm_keyboard(),
@@ -232,7 +307,8 @@ async def start_manual_post(callback: types.CallbackQuery, state: FSMContext):
     await state.set_state(ChannelPost.waiting_content)
     await answer_admin(
         callback,
-        "Надішліть фото поста. Текст можна додати підписом до фото або наступним повідомленням.",
+        "Надішліть одне фото або кілька фото медіагрупою. "
+        "Підпис можна додати одразу або наступним повідомленням.",
     )
     await bot.send_message(
         callback.from_user.id,
@@ -262,24 +338,38 @@ async def manual_post_photo(message: types.Message, state: FSMContext):
     if not _admin_image_file_id(message):
         await message.answer("Надішліть фото або зображення файлом.")
         return
-    try:
-        image_path = await _save_admin_photo(message)
-    except Exception:
-        await message.answer("Не вдалося обробити фото. Надішліть його ще раз.")
+    album = await _collect_album(message)
+    if album is None:
         return
-    await state.update_data(image_path=str(image_path))
-    caption = (message.caption or "").strip()
+    image_paths: list[str] = []
+    try:
+        for item in album:
+            if not _admin_image_file_id(item):
+                continue
+            image_paths.append(str(await _save_admin_photo(item)))
+    except Exception:
+        await message.answer("Не вдалося обробити фото. Надішліть їх ще раз.")
+        return
+    if not image_paths:
+        await message.answer("У повідомленні немає фото. Надішліть фото або медіагрупу.")
+        return
+    await state.update_data(image_paths=image_paths, image_path=image_paths[0])
+    caption = _album_caption(album)
     if caption:
         await state.update_data(text=caption)
         await _show_manual_preview(message, state)
         return
     await state.set_state(ChannelPost.waiting_text)
-    await message.answer("Фото збережено. Тепер надішліть текст поста.", reply_markup=cancel_button())
+    count = len(image_paths)
+    saved = "Фото збережено." if count == 1 else f"Збережено фото: {count}."
+    await message.answer(f"{saved} Тепер надішліть текст поста.", reply_markup=cancel_button())
 
 
 @router.message(IsAdmin(), ChannelPost.waiting_content, F.text)
 async def manual_post_need_photo(message: types.Message):
-    await message.answer("Спочатку надішліть фото. Текст можна додати підписом або наступним повідомленням.")
+    await message.answer(
+        "Спочатку надішліть фото або медіагрупу. Підпис можна додати одразу або наступним повідомленням."
+    )
 
 
 @router.message(IsAdmin(), ChannelPost.waiting_text, F.text)
@@ -296,8 +386,8 @@ async def manual_post_text(message: types.Message, state: FSMContext):
 async def publish_manual_post(callback: types.CallbackQuery, state: FSMContext):
     data = await state.get_data()
     text = (data.get("text") or "").strip()
-    image_path = Path(data.get("image_path") or "")
-    if not text or not image_path.is_file():
+    image_paths = _image_paths_from_state(data)
+    if not text or not image_paths:
         await callback.answer("Чернетка вже недоступна", show_alert=True)
         await state.clear()
         return
@@ -306,12 +396,7 @@ async def publish_manual_post(callback: types.CallbackQuery, state: FSMContext):
         await callback.answer("Текст не вміщується в підпис", show_alert=True)
         return
     try:
-        published = await bot.send_photo(
-            chat_id=settings.channel_id,
-            photo=FSInputFile(image_path),
-            caption=caption,
-            parse_mode="HTML",
-        )
+        published = await _send_photos(settings.channel_id, image_paths, caption)
     except Exception:
         await callback.answer("Не вдалося опублікувати", show_alert=True)
         await answer_admin(callback, "Пост не опубліковано. Перевірте права бота в каналі і спробуйте ще раз.")
@@ -320,9 +405,12 @@ async def publish_manual_post(callback: types.CallbackQuery, state: FSMContext):
         rubric_key="manual",
         hashtag="#канал",
         text=text,
-        image_path=store_image_path(image_path),
-        image_kind="manual_photo",
-        meta={"manual": True},
+        image_path=store_image_path(image_paths[0]),
+        image_kind="manual_album" if len(image_paths) > 1 else "manual_photo",
+        meta={
+            "manual": True,
+            "image_paths": [store_image_path(path) for path in image_paths],
+        },
     )
     storage.set_status(
         post_id,
