@@ -165,6 +165,13 @@ class Storage:
                 (chat_id, message_id, post_id),
             )
 
+    def update_text(self, post_id: int, text: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE pending_posts SET text=? WHERE id=?",
+                (text, post_id),
+            )
+
     def update_meta(self, post_id: int, **updates) -> None:
         post = self.get_post(post_id)
         if post is None:

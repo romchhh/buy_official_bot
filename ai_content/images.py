@@ -77,38 +77,46 @@ def _recolor_logo(logo: Image.Image, color: tuple[int, int, int]) -> Image.Image
     return tinted
 
 
-def _region_luminance(image: Image.Image, box: tuple[int, int, int, int]) -> float:
-    sample = image.crop(box).convert("RGB").resize((24, 12), Image.Resampling.BOX)
-    pixels = list(sample.getdata())
-    if not pixels:
-        return 0
-    return sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in pixels) / len(pixels)
-
-
 def overlay_logo(image: Image.Image) -> Image.Image:
-    """Накладає kupuy_ofitsiine_logo_transparent.png у верхній лівий кут."""
+    """Накладає kupuy_ofitsiine_logo_transparent.png у зафіксований верхній лівий кут."""
     canvas = image.convert("RGBA")
     logo = _logo_image()
+    scale = canvas.width / 1080
     portrait = canvas.height >= canvas.width
-    width_ratio = 0.34 if portrait else 0.16
-    max_w = 420 if portrait else 300
-    min_w = 240 if portrait else 180
-    target_w = min(max_w, max(min_w, int(canvas.width * width_ratio)))
+    target_w = max(180, int((356 if portrait else 210) * scale))
     target_h = max(1, int(logo.height * (target_w / logo.width)))
     logo = logo.resize((target_w, target_h), Image.Resampling.LANCZOS)
+    logo = _recolor_logo(logo, (28, 28, 30))
 
-    margin_x = max(28, int(canvas.width * 0.05))
-    margin_y = max(24, int(canvas.height * 0.038))
-    x, y = margin_x, margin_y
-    light_background = _region_luminance(canvas, (x, y, x + target_w, y + target_h)) >= 158
-    logo = _recolor_logo(logo, (28, 28, 30) if light_background else (255, 255, 255))
+    x = max(28, int(52 * scale))
+    y = max(24, int(46 * scale))
+    pad_x = max(14, int(18 * scale))
+    pad_y = max(10, int(14 * scale))
+    plate = (
+        x - pad_x,
+        y - pad_y,
+        x + target_w + pad_x,
+        y + target_h + pad_y,
+    )
 
-    if not light_background:
-        shadow_alpha = logo.getchannel("A").point(lambda value: int(value * 0.45))
-        shadow = Image.new("RGBA", logo.size, (0, 0, 0, 255))
-        shadow.putalpha(shadow_alpha)
-        shadow = shadow.filter(ImageFilter.GaussianBlur(radius=2))
-        canvas.alpha_composite(shadow, (x + 1, y + 2))
+    shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    shadow_draw = ImageDraw.Draw(shadow)
+    shadow_draw.rounded_rectangle(
+        (plate[0] + 1, plate[1] + 3, plate[2] + 1, plate[3] + 3),
+        radius=max(16, int(22 * scale)),
+        fill=(20, 20, 22, 36),
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=max(4, int(6 * scale))))
+    canvas = Image.alpha_composite(canvas, shadow)
+
+    plate_layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    plate_draw = ImageDraw.Draw(plate_layer)
+    plate_draw.rounded_rectangle(
+        plate,
+        radius=max(16, int(22 * scale)),
+        fill=(255, 255, 255, 118),
+    )
+    canvas = Image.alpha_composite(canvas, plate_layer)
     canvas.alpha_composite(logo, (x, y))
     return canvas
 
@@ -140,7 +148,7 @@ def render_template_card(
 
     draw.rectangle([(0, 0), (28, CARD_SIZE[1])], fill=color_hex)
 
-    title_font = _load_font(86)
+    title_font = _load_font(99)
     lines = _wrap_title(draw, title, title_font, max_width=CARD_SIZE[0] - 180)
     line_height = title_font.size + 16
     total_text_height = line_height * max(len(lines), 1)
@@ -291,7 +299,7 @@ def compose_branded_photo(photo_path: Path, title: str) -> Path:
         alpha = int(28 + 200 * (progress ** 1.15))
         draw.line([(0, y), (CARD_SIZE[0], y)], fill=(12, 12, 14, alpha))
 
-    title_font = _load_font(80)
+    title_font = _load_font(92)
     lines = _wrap_title(draw, title, title_font, max_width=CARD_SIZE[0] - 144)
     line_height = title_font.size + 12
     text_block = line_height * max(len(lines), 1)
@@ -308,7 +316,15 @@ def compose_branded_photo(photo_path: Path, title: str) -> Path:
 
 def brand_newsroom_photo(photo_path: Path) -> Path:
     with Image.open(photo_path) as source:
-        branded = overlay_logo(source.convert("RGBA")).convert("RGB")
+        photo = source.convert("RGBA")
+    if photo.height >= photo.width:
+        branded = overlay_logo(photo).convert("RGB")
+    else:
+        corner = photo.getpixel((4, 4))
+        band_h = max(88, int(photo.width * 0.12))
+        canvas = Image.new("RGBA", (photo.width, photo.height + band_h), corner)
+        canvas.paste(photo, (0, band_h))
+        branded = overlay_logo(canvas).convert("RGB")
     out_path = settings.media_dir / f"news_{uuid.uuid4().hex}.jpg"
     branded.save(out_path, format="JPEG", quality=92)
     return out_path

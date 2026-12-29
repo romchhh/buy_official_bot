@@ -139,7 +139,7 @@ def _ensure_news_ending(text: str, source_url: str, hashtag: str) -> str:
             continue
         cleaned.append(line)
     body = "\n".join(cleaned).strip()
-    return f"{body}\n\nДжерело: Apple Newsroom — {source_url}\n\n{hashtag}"
+    return f"{body}\n\nДжерело: Apple Newsroom {source_url}\n\n{hashtag}"
 
 
 def _catalog_offers_brief() -> str:
