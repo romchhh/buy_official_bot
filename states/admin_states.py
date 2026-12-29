@@ -31,3 +31,9 @@ class ContentEdit(StatesGroup):
 class InboxReply(StatesGroup):
     waiting_question = State()
     waiting_feedback = State()
+
+
+class ChannelPost(StatesGroup):
+    waiting_content = State()
+    waiting_text = State()
+    confirm = State()

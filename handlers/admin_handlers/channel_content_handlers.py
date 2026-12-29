@@ -1,13 +1,21 @@
+import uuid
+from pathlib import Path
+
 from aiogram import F, Router, types
 from aiogram.enums import ChatType
 from aiogram.fsm.context import FSMContext
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove
 
 from ai_content.config import settings
+from ai_content.formatting import caption_fits, format_post_html
+from ai_content.images import brand_manual_photo
+from ai_content.media_paths import store_image_path
 from ai_content.pipeline import AiContentNotReady, create_news_drafts, create_rubric_draft
 from ai_content.rubrics import RUBRICS
 from ai_content.scheduler import next_jobs_summary
 from ai_content.storage import storage
+from keyboards.admin_keyboards import admin_keyboard, cancel_button
+from states.admin_states import ChannelPost
 from utils.admin_ui import answer_admin, safe_edit
 from utils.filters import IsAdmin, IsPrivateCallback
 from utils.loader import bot
@@ -25,6 +33,7 @@ def content_keyboard() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="📰 Newsroom", callback_data="aic:news"),
             InlineKeyboardButton(text="🗓 Слот зараз", callback_data="aic:slot"),
         ],
+        [InlineKeyboardButton(text="➕ Створити пост", callback_data="aic:create")],
         [InlineKeyboardButton(text="🔄 Оновити", callback_data="aic:status")],
     ]
     rubric_row = []
@@ -58,7 +67,67 @@ def content_status_text() -> str:
         + ("\n".join(jobs[:6]) if jobs else "Планувальник ще не запущений")
         + "\n\nПланові пости йдуть за тижневим ритмом. "
         "Newsroom перевіряється окремо і лише свіжі релевантні новини "
-        "переказуються українською та йдуть на апрув."
+        "переказуються українською та йдуть на апрув. "
+        "Кнопка «Створити пост» публікує в канал фото і текст, які надішле адмін."
+    )
+
+
+def _confirm_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="Опублікувати в канал", callback_data="aic:publish"),
+                InlineKeyboardButton(text="Скасувати", callback_data="aic:cancel"),
+            ]
+        ]
+    )
+
+
+def _manual_caption(text: str) -> str:
+    rubric_key = "news" if "#новини" in (text or "") else "lifehack"
+    return format_post_html(text, rubric_key)
+
+
+def _admin_image_file_id(message: types.Message) -> str | None:
+    if message.photo:
+        return message.photo[-1].file_id
+    document = message.document
+    if document and (document.mime_type or "").startswith("image/"):
+        return document.file_id
+    return None
+
+
+async def _save_admin_photo(message: types.Message) -> Path:
+    file_id = _admin_image_file_id(message)
+    if not file_id:
+        raise ValueError("У повідомленні немає фото")
+    file = await bot.get_file(file_id)
+    raw_path = settings.media_dir / f"manual_{uuid.uuid4().hex}.jpg"
+    await bot.download_file(file.file_path, destination=raw_path)
+    return brand_manual_photo(raw_path)
+
+
+async def _show_manual_preview(message: types.Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    text = (data.get("text") or "").strip()
+    image_path = Path(data.get("image_path") or "")
+    if not text or not image_path.is_file():
+        await message.answer("Потрібні і фото, і текст поста.")
+        return
+    caption = _manual_caption(text)
+    if not caption_fits(caption):
+        await message.answer("Текст довший за підпис до фото. Надішліть коротший варіант.")
+        await state.set_state(ChannelPost.waiting_text)
+        return
+    await state.set_state(ChannelPost.confirm)
+    await message.answer_photo(
+        photo=FSInputFile(image_path),
+        caption=caption,
+        parse_mode="HTML",
+    )
+    await message.answer(
+        "Так пост виглядатиме в каналі. Опублікувати?",
+        reply_markup=_confirm_keyboard(),
     )
 
 
@@ -155,3 +224,123 @@ async def generate_rubric(callback: types.CallbackQuery):
         return
     await answer_admin(callback, text)
     await safe_edit(callback, content_status_text(), content_keyboard())
+
+
+@router.callback_query(IsAdmin(), F.data == "aic:create")
+async def start_manual_post(callback: types.CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await state.set_state(ChannelPost.waiting_content)
+    await answer_admin(
+        callback,
+        "Надішліть фото поста. Текст можна додати підписом до фото або наступним повідомленням.",
+    )
+    await bot.send_message(
+        callback.from_user.id,
+        "Щоб вийти, натисніть «Скасувати».",
+        reply_markup=cancel_button(),
+    )
+
+
+@router.message(IsAdmin(), ChannelPost.waiting_content, F.text == "Скасувати")
+@router.message(IsAdmin(), ChannelPost.waiting_text, F.text == "Скасувати")
+@router.message(IsAdmin(), ChannelPost.confirm, F.text == "Скасувати")
+async def cancel_manual_post(message: types.Message, state: FSMContext):
+    await state.clear()
+    await message.answer("Створення поста скасовано.", reply_markup=admin_keyboard())
+    await message.answer(content_status_text(), reply_markup=content_keyboard(), parse_mode="HTML")
+
+
+@router.callback_query(IsAdmin(), F.data == "aic:cancel")
+async def cancel_manual_post_callback(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.answer("Скасовано")
+    await answer_admin(callback, "Створення поста скасовано.")
+
+
+@router.message(IsAdmin(), ChannelPost.waiting_content, F.photo | F.document)
+async def manual_post_photo(message: types.Message, state: FSMContext):
+    if not _admin_image_file_id(message):
+        await message.answer("Надішліть фото або зображення файлом.")
+        return
+    try:
+        image_path = await _save_admin_photo(message)
+    except Exception:
+        await message.answer("Не вдалося обробити фото. Надішліть його ще раз.")
+        return
+    await state.update_data(image_path=str(image_path))
+    caption = (message.caption or "").strip()
+    if caption:
+        await state.update_data(text=caption)
+        await _show_manual_preview(message, state)
+        return
+    await state.set_state(ChannelPost.waiting_text)
+    await message.answer("Фото збережено. Тепер надішліть текст поста.", reply_markup=cancel_button())
+
+
+@router.message(IsAdmin(), ChannelPost.waiting_content, F.text)
+async def manual_post_need_photo(message: types.Message):
+    await message.answer("Спочатку надішліть фото. Текст можна додати підписом або наступним повідомленням.")
+
+
+@router.message(IsAdmin(), ChannelPost.waiting_text, F.text)
+async def manual_post_text(message: types.Message, state: FSMContext):
+    text = (message.text or "").strip()
+    if not text:
+        await message.answer("Текст порожній. Надішліть текст поста.")
+        return
+    await state.update_data(text=text)
+    await _show_manual_preview(message, state)
+
+
+@router.callback_query(IsAdmin(), ChannelPost.confirm, F.data == "aic:publish")
+async def publish_manual_post(callback: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    text = (data.get("text") or "").strip()
+    image_path = Path(data.get("image_path") or "")
+    if not text or not image_path.is_file():
+        await callback.answer("Чернетка вже недоступна", show_alert=True)
+        await state.clear()
+        return
+    caption = _manual_caption(text)
+    if not caption_fits(caption):
+        await callback.answer("Текст не вміщується в підпис", show_alert=True)
+        return
+    try:
+        published = await bot.send_photo(
+            chat_id=settings.channel_id,
+            photo=FSInputFile(image_path),
+            caption=caption,
+            parse_mode="HTML",
+        )
+    except Exception:
+        await callback.answer("Не вдалося опублікувати", show_alert=True)
+        await answer_admin(callback, "Пост не опубліковано. Перевірте права бота в каналі і спробуйте ще раз.")
+        return
+    post_id = storage.create_pending_post(
+        rubric_key="manual",
+        hashtag="#канал",
+        text=text,
+        image_path=store_image_path(image_path),
+        image_kind="manual_photo",
+        meta={"manual": True},
+    )
+    storage.set_status(
+        post_id,
+        "published",
+        published_message_id=published.message_id,
+        decided_by=callback.from_user.id,
+    )
+    await state.clear()
+    await callback.answer("Опубліковано")
+    await answer_admin(callback, "Пост опубліковано в каналі.")
+    await bot.send_message(
+        callback.from_user.id,
+        content_status_text(),
+        reply_markup=admin_keyboard(),
+        parse_mode="HTML",
+    )
+    await bot.send_message(
+        callback.from_user.id,
+        "Можна створити ще один пост або повернутися до панелі каналу.",
+        reply_markup=content_keyboard(),
+    )

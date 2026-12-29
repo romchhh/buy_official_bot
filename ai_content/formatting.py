@@ -79,6 +79,16 @@ def hide_links_html(text: str) -> str:
         labels = _preferred_labels(url)
         linked = False
 
+        source_match = re.search(r"Джерело:\s*([^\n]+?)\s*$", before)
+        if source_match and source_match.group(1).strip():
+            label = source_match.group(1).strip()
+            abs_idx = source_match.start(1)
+            parts.append(escape(before[:abs_idx]))
+            parts.append(_anchor(url, before[abs_idx:abs_idx + len(label)]))
+            parts.append(escape(punct))
+            pos = match.end()
+            continue
+
         window_start = max(0, len(before) - 56)
         window = before[window_start:]
         for label in labels:

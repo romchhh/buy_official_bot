@@ -314,6 +314,10 @@ def compose_branded_photo(photo_path: Path, title: str) -> Path:
     return out_path
 
 
+def brand_manual_photo(photo_path: Path) -> Path:
+    return brand_newsroom_photo(photo_path)
+
+
 def brand_newsroom_photo(photo_path: Path) -> Path:
     with Image.open(photo_path) as source:
         photo = source.convert("RGBA")

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -97,10 +98,10 @@ def _system_prompt() -> str:
     )
 
 
-def _call_openai(system_prompt: str, user_prompt: str) -> dict:
+def _call_openai(system_prompt: str, user_prompt: str, temperature: float = 0.7) -> dict:
     response = client().chat.completions.create(
         model=settings.text_model,
-        temperature=0.7,
+        temperature=temperature,
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": system_prompt},
@@ -131,7 +132,7 @@ def _caption_ready(text: str, rubric_key: str) -> bool:
     return caption_fits(format_post_html(caption_text, rubric_key))
 
 
-def _ensure_news_ending(text: str, source_url: str, hashtag: str) -> str:
+def _ensure_news_ending(text: str, source_url: str, hashtag: str, source_name: str = "Apple Newsroom") -> str:
     lines = [line for line in (text or "").splitlines() if line.strip() != hashtag]
     cleaned: list[str] = []
     for line in lines:
@@ -139,7 +140,82 @@ def _ensure_news_ending(text: str, source_url: str, hashtag: str) -> str:
             continue
         cleaned.append(line)
     body = "\n".join(cleaned).strip()
-    return f"{body}\n\nДжерело: Apple Newsroom {source_url}\n\n{hashtag}"
+    source_line = f"Джерело: {source_name}"
+    if source_url:
+        source_line = f"{source_line} {source_url}"
+    return f"{body}\n\n{source_line}\n\n{hashtag}"
+
+
+NEWS_STYLE = """\
+Новина для каналу пишеться коротко і предметно, як готовий редакторський пост, а не як довгий переказ.
+Орієнтир за довжиною: 450-850 символів. Не розтягуй текст до 800 символів штучно.
+Структура:
+1. Перший рядок — короткий гачок з одним емодзі.
+2. Що сталося, простими реченнями.
+3. Якщо є практична деталь — як це відкрити, які моделі потрібні, де і коли це доступно.
+4. Одне живе завершальне речення без заклику купити.
+5. Рядок джерела і хештег #новини.
+Якщо в матеріалі є ціна, дата, кількість варіантів або країна продажу — залиш ці деталі в пості.
+Не додавай абзац «для користувачів в Україні», якщо новина й так зрозуміла.
+Не вигадуй ціни, дати, моделі, країни продажу чи функції, яких немає в матеріалі.
+Якщо річ продається лише в іншій країні, прямо напиши це.
+Сирий URL у видимому тексті не показуй: після назви джерела система сама сховає посилання.
+Приклад тону:
+🎤 Apple Music запускає Selfie Sing
+Тепер під улюблені пісні можна співати на камеру. Відкрийте текст пісні в Apple Music і натисніть кнопку Selfie Sing. Увімкнеться фронтальна камера, а на екрані з'явиться текст. Можна приглушити голос виконавця, додати ефекти й одразу поділитися кліпом.
+Що потрібно: iPhone 16 Pro, 16 Pro Max, iPhone Air або новіший, iOS 27.3 і підписка Apple Music.
+Джерело: Apple Newsroom
+#новини
+"""
+
+NEWS_SYSTEM_PROMPT = """\
+Ти — редактор Telegram-каналу "Купуй Офіційне" про техніку Apple.
+Пиши новини українською, на "ви", дружньо і без канцеляриту.
+Для новин не застосовуй правило рубрик про 800–1000 символів і не розтягуй текст.
+
+{news_style}
+
+Не копіюй джерело дослівно. Не вигадуй факти. Якщо деталі немає в матеріалі — не додавай її.
+Завжди повертай ВИКЛЮЧНО JSON такого вигляду, без жодного тексту поза JSON:
+{{
+  "title": "заголовок картки, до 6 слів",
+  "post_text": "повний завершений пост українською за структурою новини",
+  "image_brief": "1-2 речення англійською: реалістична сцена без тексту і без логотипів у кадрі",
+  "topic": "коротка назва теми, 3-6 слів",
+  "relevant": true,
+  "skip_reason": ""
+}}
+"""
+
+_NUMBER_RE = re.compile(r"\d[\d\s.,]*")
+
+
+def _news_system_prompt() -> str:
+    return NEWS_SYSTEM_PROMPT.format(news_style=NEWS_STYLE)
+
+
+def _digit_tokens(text: str) -> set[str]:
+    tokens: set[str] = set()
+    for match in _NUMBER_RE.finditer(text or ""):
+        digits = re.sub(r"\D", "", match.group(0))
+        if len(digits) >= 2:
+            tokens.add(digits.lstrip("0") or "0")
+    return tokens
+
+
+def _missing_news_facts(source: str, post_text: str) -> list[str]:
+    missing = sorted(_digit_tokens(source) - _digit_tokens(post_text))
+    return missing[:8]
+
+
+def _news_needs_retry(source: str, post_text: str) -> bool:
+    body = "\n".join(
+        line for line in (post_text or "").splitlines()
+        if not line.strip().lower().startswith("джерело:") and line.strip() != "#новини"
+    )
+    if len(body) < 280:
+        return True
+    return bool(_missing_news_facts(source, post_text))
 
 
 def _catalog_offers_brief() -> str:
@@ -224,20 +300,94 @@ def generate_rubric_post(rubric_key: str, topic_hint: Optional[str] = None) -> G
     )
 
 
-def generate_news_post(article: NewsroomArticle) -> NewsGenerationResult:
+def _news_result_from_data(
+    data: dict,
+    *,
+    fallback_title: str,
+    source_url: str,
+    source_name: str,
+) -> NewsGenerationResult:
     rubric = RUBRICS["news"]
+    relevant = data.get("relevant", True)
+    if relevant is False or str(relevant).lower() == "false":
+        return NewsGenerationResult(post=None, skip_reason=data.get("skip_reason") or "нерелевантно для каналу")
+
+    title = (data.get("title") or fallback_title)[:60]
+    text = _finalize_text(rubric, data.get("post_text", ""), title)
+    if not text or text == rubric.hashtag:
+        return NewsGenerationResult(post=None, skip_reason="порожній текст новини")
+    text = _ensure_news_ending(text, source_url, rubric.hashtag, source_name)
+    text = _finalize_text(rubric, text, title)
+    if not _caption_ready(text, "news"):
+        raise RuntimeError("Текст новини не вміщується в підпис до фото без обрізання")
+    return NewsGenerationResult(
+        post=GeneratedPost(
+            rubric_key="news",
+            hashtag=rubric.hashtag,
+            text=text,
+            image_brief=data.get("image_brief", ""),
+            needs_real_photo=False,
+            topic=data.get("topic", fallback_title),
+            card_title=title,
+            source_url=source_url or None,
+        )
+    )
+
+
+def _generate_news_result(
+    user_prompt: str,
+    *,
+    fallback_title: str,
+    source_url: str,
+    source_name: str,
+    fact_source: str,
+) -> NewsGenerationResult:
+    data = _call_openai(_news_system_prompt(), user_prompt, temperature=0.4)
+    try:
+        result = _news_result_from_data(
+            data,
+            fallback_title=fallback_title,
+            source_url=source_url,
+            source_name=source_name,
+        )
+    except RuntimeError:
+        result = NewsGenerationResult(post=None, skip_reason="текст не вмістився")
+
+    if result.post is None and result.skip_reason != "текст не вмістився":
+        return result
+    if result.post is not None and _caption_ready(result.post.text, "news") and not _news_needs_retry(fact_source, result.post.text):
+        return result
+
+    retry_hint = "\nПопередній текст не підійшов. Напиши коротший завершений пост, без обрізання речень і без посилання на бота."
+    if result.post is not None:
+        missing = _missing_news_facts(fact_source, result.post.text)
+        if missing:
+            retry_hint += " У матеріалі є ці цифри, їх треба лишити в пості: " + ", ".join(missing) + "."
+        if not _caption_ready(result.post.text, "news"):
+            retry_hint += " Текст має вміститися в підпис до фото."
+    data = _call_openai(
+        _news_system_prompt(),
+        user_prompt + retry_hint + f" Залиш рядок «Джерело: {source_name}».",
+        temperature=0.3,
+    )
+    return _news_result_from_data(
+        data,
+        fallback_title=fallback_title,
+        source_url=source_url,
+        source_name=source_name,
+    )
+
+
+def generate_news_post(article: NewsroomArticle) -> NewsGenerationResult:
     user_prompt = (
-        f"Рубрика: {rubric.hashtag} ({rubric.title_ua}).\n"
+        f"Рубрика: #новини.\n{NEWS_STYLE}\n"
         "Це синхронізація з офіційним Apple Newsroom. Перекажи суть новини "
-        "ВЛАСНИМИ словами українською. Не перекладай дослівно і не копіюй "
-        "речення з оригіналу. Поясни, що це означає для користувача в Україні "
-        "або чому це цікаво українському читачу. Перед хештегом додай рядок "
-        "'Джерело: Apple Newsroom' і одразу після цих слів посилання на оригінал. "
-        "Не додавай посилання на бота партнерів. Хештег #новини лиши останнім рядком. "
-        "Текст має бути завершеним, без обрізання.\n"
-        "Якщо новина не має практичного чи читацького сенсу для аудиторії в Україні "
-        "(наприклад, локальна подія лише для іншої країни без впливу на користувачів), "
-        "постав relevant=false і коротко поясни skip_reason. Тоді post_text можна лишити порожнім.\n\n"
+        "власними словами українською. Не копіюй речення з оригіналу.\n"
+        "Пропускай лише службові або порожні матеріали без новини для читача. "
+        "Цікава новина про Apple, аксесуар чи колаборацію лишається доречною, "
+        "навіть якщо продаж стартує не в Україні: тоді прямо напиши, де це буде.\n"
+        "Перед хештегом постав рядок «Джерело: Apple Newsroom». "
+        "Не додавай посилання на бота партнерів.\n\n"
         f"Заголовок статті Apple Newsroom: {article.title}\n"
         f"Категорія: {article.category or 'невідома'}\n"
         f"Короткий опис: {article.summary}\n"
@@ -248,40 +398,36 @@ def generate_news_post(article: NewsroomArticle) -> NewsGenerationResult:
     if article.image_url:
         user_prompt += "Офіційне фото статті є, його використає система. У image_brief опиши це фото.\n"
 
-    data = _call_openai(_system_prompt(), user_prompt)
-    relevant = data.get("relevant", True)
-    if relevant is False or str(relevant).lower() == "false":
-        return NewsGenerationResult(post=None, skip_reason=data.get("skip_reason") or "нерелевантно для України")
+    fact_source = "\n".join(part for part in (article.title, article.summary) if part)
+    return _generate_news_result(
+        user_prompt,
+        fallback_title=article.title,
+        source_url=article.url,
+        source_name="Apple Newsroom",
+        fact_source=fact_source,
+    )
 
-    title = (data.get("title") or article.title)[:60]
-    text = _finalize_text(rubric, data.get("post_text", ""), title)
-    if not text or text == rubric.hashtag:
-        return NewsGenerationResult(post=None, skip_reason="порожній текст новини")
-    text = _ensure_news_ending(text, article.url, rubric.hashtag)
-    text = _finalize_text(rubric, text, title)
-    if not _caption_ready(text, "news"):
-        data = _call_openai(
-            _system_prompt(),
-            user_prompt
-            + "\nПопередній текст не вмістився в підпис до фото. Напиши коротший завершений пост, "
-            "без обрізання речень, без посилання на бота, і залиш рядок 'Джерело: Apple Newsroom' з посиланням.",
-        )
-        title = (data.get("title") or title)[:60]
-        text = _finalize_text(rubric, data.get("post_text", ""), title)
-        text = _ensure_news_ending(text, article.url, rubric.hashtag)
-        text = _finalize_text(rubric, text, title)
-    if not _caption_ready(text, "news"):
-        raise RuntimeError("Текст новини не вміщується в підпис до фото без обрізання")
 
-    return NewsGenerationResult(
-        post=GeneratedPost(
-            rubric_key="news",
-            hashtag=rubric.hashtag,
-            text=text,
-            image_brief=data.get("image_brief", ""),
-            needs_real_photo=False,
-            topic=data.get("topic", article.title),
-            card_title=title,
-            source_url=article.url,
-        )
+def generate_news_from_brief(
+    title: str,
+    brief: str,
+    source_url: str = "",
+    source_name: str = "Apple Newsroom",
+) -> NewsGenerationResult:
+    user_prompt = (
+        f"Рубрика: #новини.\n{NEWS_STYLE}\n"
+        "Напиши пост за цією новиною. Використовуй лише факти з тексту нижче. "
+        "Не додавай посилання на бота партнерів.\n"
+        f"Перед хештегом постав рядок «Джерело: {source_name}».\n\n"
+        f"Заголовок: {title}\n"
+        f"Матеріал:\n{brief}\n"
+    )
+    if source_url:
+        user_prompt += f"Посилання на оригінал: {source_url}\n"
+    return _generate_news_result(
+        user_prompt,
+        fallback_title=title,
+        source_url=source_url,
+        source_name=source_name,
+        fact_source=f"{title}\n{brief}",
     )
